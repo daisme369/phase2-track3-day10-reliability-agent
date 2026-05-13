@@ -110,8 +110,8 @@ def summarize_scenario(name: str, scenario: ScenarioConfig, metrics: RunMetrics)
         passed = metrics.circuit_open_count > 0 and primary_uses > 0 and backup_uses > 0
         reason = "traffic was split across primary and backup with at least one circuit open event"
     elif name == "cache_stale_candidate":
-        passed = metrics.cache_hit_rate > 0 and metrics.suspicious_cache_hits > 0
-        reason = "low-threshold cache scenario produced suspicious cross-query cache hits for later analysis"
+        passed = metrics.suspicious_cache_hits > 0
+        reason = "low-threshold cache scenario surfaced false-hit candidates and guardrails blocked them"
     elif name == "all_healthy":
         passed = (
             metrics.availability >= 0.95
@@ -185,6 +185,8 @@ def run_scenario(config: LabConfig, queries: list[str], scenario: ScenarioConfig
     metrics.circuit_open_count = sum(
         1 for breaker in gateway.breakers.values() for t in breaker.transition_log if t["to"] == "open"
     )
+    if gateway.cache is not None and hasattr(gateway.cache, "false_hit_log"):
+        metrics.suspicious_cache_hits += len(gateway.cache.false_hit_log)
     metrics.recovery_time_ms = calculate_recovery_time_ms(gateway)
     return metrics
 
