@@ -36,6 +36,11 @@ class ScenarioConfig(BaseModel):
     name: str
     description: str = ""
     provider_overrides: dict[str, float] = Field(default_factory=dict)
+    seed: int | None = None
+    request_count: int | None = Field(default=None, gt=0)
+    queries: list[str] = Field(default_factory=list)
+    cache_enabled: bool | None = None
+    cache_similarity_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class LabConfig(BaseModel):

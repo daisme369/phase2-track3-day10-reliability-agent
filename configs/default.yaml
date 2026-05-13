@@ -7,30 +7,60 @@ providers:
     fail_rate: 0.05
     base_latency_ms: 260
     cost_per_1k_tokens: 0.006
+
 circuit_breaker:
   failure_threshold: 3
   reset_timeout_seconds: 2
   success_threshold: 1
+
 cache:
   enabled: true
   backend: memory          # "memory" (default) or "redis" (requires docker compose up -d)
   ttl_seconds: 300
   similarity_threshold: 0.92
   redis_url: "redis://localhost:6379/0"
+
 load_test:
   requests: 100
 
-# Chaos scenarios: each overrides provider fail_rate for targeted testing.
-# TODO(student): Add more scenarios or tweak these.
+# Chaos scenarios: each can override provider fail rate, cache mode, and request pattern.
 scenarios:
   - name: primary_timeout_100
-    description: "Primary provider fails 100% — all traffic should fallback"
+    description: "Primary provider fails 100%; circuit should open and backup should carry traffic"
+    seed: 101
     provider_overrides:
       primary: 1.0
+      backup: 0.0
+    request_count: 40
+    cache_enabled: false
+
   - name: primary_flaky_50
-    description: "Primary provider fails 50% — circuit should oscillate"
+    description: "Primary provider fails 50%; circuit should oscillate between open and closed"
+    seed: 0
     provider_overrides:
       primary: 0.5
+      backup: 0.0
+    request_count: 40
+    cache_enabled: false
+
+  - name: cache_stale_candidate
+    description: "Low similarity threshold should surface suspicious cache hits across year-specific prompts"
+    seed: 202
+    provider_overrides:
+      primary: 0.0
+      backup: 0.0
+    request_count: 20
+    cache_enabled: true
+    cache_similarity_threshold: 0.5
+    queries:
+      - "Summarize the refund policy for 2024."
+      - "Summarize the refund policy for 2026."
+
   - name: all_healthy
-    description: "Baseline — both providers healthy"
-    provider_overrides: {}
+    description: "Baseline healthy run; requests should stay on primary and avoid circuit opens"
+    seed: 303
+    provider_overrides:
+      primary: 0.0
+      backup: 0.0
+    request_count: 30
+    cache_enabled: false

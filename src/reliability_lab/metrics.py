@@ -15,12 +15,16 @@ class RunMetrics(BaseModel):
     fallback_successes: int = 0
     static_fallbacks: int = 0
     cache_hits: int = 0
+    suspicious_cache_hits: int = 0
     circuit_open_count: int = 0
     recovery_time_ms: float | None = None
     estimated_cost: float = 0.0
     estimated_cost_saved: float = 0.0
     latencies_ms: list[float] = Field(default_factory=list)
+    route_counts: dict[str, int] = Field(default_factory=dict)
+    provider_counts: dict[str, int] = Field(default_factory=dict)
     scenarios: dict[str, str] = Field(default_factory=dict)
+    scenario_details: dict[str, dict[str, object]] = Field(default_factory=dict)
 
     @property
     def availability(self) -> float:
@@ -39,12 +43,45 @@ class RunMetrics(BaseModel):
         denom = self.fallback_successes + self.static_fallbacks
         return self.fallback_successes / denom if denom else 0.0
 
+    @property
+    def cache_miss_count(self) -> int:
+        return max(0, self.total_requests - self.cache_hits)
+
     def percentile(self, q: float) -> float:
         return percentile(self.latencies_ms, q)
+
+    def record_route(self, route: str, provider: str | None) -> None:
+        self.route_counts[route] = self.route_counts.get(route, 0) + 1
+        if provider is not None:
+            self.provider_counts[provider] = self.provider_counts.get(provider, 0) + 1
+
+    def merge(self, other: "RunMetrics") -> None:
+        self.total_requests += other.total_requests
+        self.successful_requests += other.successful_requests
+        self.failed_requests += other.failed_requests
+        self.fallback_successes += other.fallback_successes
+        self.static_fallbacks += other.static_fallbacks
+        self.cache_hits += other.cache_hits
+        self.suspicious_cache_hits += other.suspicious_cache_hits
+        self.circuit_open_count += other.circuit_open_count
+        self.estimated_cost += other.estimated_cost
+        self.estimated_cost_saved += other.estimated_cost_saved
+        self.latencies_ms.extend(other.latencies_ms)
+        self.scenarios.update(other.scenarios)
+        self.scenario_details.update(other.scenario_details)
+        self._merge_counts(self.route_counts, other.route_counts)
+        self._merge_counts(self.provider_counts, other.provider_counts)
+        if other.recovery_time_ms is not None:
+            if self.recovery_time_ms is None:
+                self.recovery_time_ms = other.recovery_time_ms
+            else:
+                self.recovery_time_ms = (self.recovery_time_ms + other.recovery_time_ms) / 2
 
     def to_report_dict(self) -> dict[str, object]:
         return {
             "total_requests": self.total_requests,
+            "successful_requests": self.successful_requests,
+            "failed_requests": self.failed_requests,
             "availability": round(self.availability, 4),
             "error_rate": round(self.error_rate, 4),
             "latency_p50_ms": round(self.percentile(50), 2),
@@ -52,16 +89,26 @@ class RunMetrics(BaseModel):
             "latency_p99_ms": round(self.percentile(99), 2),
             "fallback_success_rate": round(self.fallback_success_rate, 4),
             "cache_hit_rate": round(self.cache_hit_rate, 4),
+            "cache_miss_count": self.cache_miss_count,
+            "suspicious_cache_hits": self.suspicious_cache_hits,
             "circuit_open_count": self.circuit_open_count,
             "recovery_time_ms": self.recovery_time_ms,
             "estimated_cost": round(self.estimated_cost, 6),
             "estimated_cost_saved": round(self.estimated_cost_saved, 6),
+            "route_counts": self.route_counts,
+            "provider_counts": self.provider_counts,
             "scenarios": self.scenarios,
+            "scenario_details": self.scenario_details,
         }
 
     def write_json(self, path: str | Path) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(json.dumps(self.to_report_dict(), indent=2, ensure_ascii=False))
+
+    @staticmethod
+    def _merge_counts(target: dict[str, int], source: dict[str, int]) -> None:
+        for key, value in source.items():
+            target[key] = target.get(key, 0) + value
 
 
 def percentile(values: Iterable[float], q: float) -> float:

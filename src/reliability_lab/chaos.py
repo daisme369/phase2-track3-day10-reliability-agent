@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+import re
 from pathlib import Path
 
 from reliability_lab.cache import ResponseCache, SharedRedisCache
@@ -49,6 +50,15 @@ def build_gateway(config: LabConfig, provider_overrides: dict[str, float] | None
     return ReliabilityGateway(providers, breakers, cache)
 
 
+def build_scenario_config(config: LabConfig, scenario: ScenarioConfig) -> LabConfig:
+    scenario_config = copy.deepcopy(config)
+    if scenario.cache_enabled is not None:
+        scenario_config.cache.enabled = scenario.cache_enabled
+    if scenario.cache_similarity_threshold is not None:
+        scenario_config.cache.similarity_threshold = scenario.cache_similarity_threshold
+    return scenario_config
+
+
 def calculate_recovery_time_ms(gateway: ReliabilityGateway) -> float | None:
     """Derive recovery time from circuit breaker transition logs.
 
@@ -69,29 +79,108 @@ def calculate_recovery_time_ms(gateway: ReliabilityGateway) -> float | None:
     return sum(recovery_times) / len(recovery_times)
 
 
+def detect_suspicious_cache_hit(prompt: str, response_text: str) -> bool:
+    prompt_years = set(re.findall(r"\b\d{4}\b", prompt))
+    response_years = set(re.findall(r"\b\d{4}\b", response_text))
+    return bool(prompt_years and response_years and prompt_years != response_years)
+
+
+def summarize_scenario(name: str, scenario: ScenarioConfig, metrics: RunMetrics) -> dict[str, object]:
+    observed_bits: list[str] = [
+        f"availability={metrics.availability:.2%}",
+        f"fallback_success_rate={metrics.fallback_success_rate:.2%}",
+        f"cache_hit_rate={metrics.cache_hit_rate:.2%}",
+        f"circuit_open_count={metrics.circuit_open_count}",
+    ]
+    if metrics.recovery_time_ms is not None:
+        observed_bits.append(f"recovery_time_ms={metrics.recovery_time_ms:.1f}")
+    if metrics.suspicious_cache_hits:
+        observed_bits.append(f"suspicious_cache_hits={metrics.suspicious_cache_hits}")
+
+    passed = metrics.successful_requests > 0
+    reason = "at least one request succeeded"
+
+    if name == "primary_timeout_100":
+        backup_uses = metrics.provider_counts.get("backup", 0)
+        passed = metrics.circuit_open_count > 0 and metrics.fallback_success_rate >= 0.9 and backup_uses > 0
+        reason = "primary opened circuit and backup served almost all fallback traffic"
+    elif name == "primary_flaky_50":
+        primary_uses = metrics.provider_counts.get("primary", 0)
+        backup_uses = metrics.provider_counts.get("backup", 0)
+        passed = metrics.circuit_open_count > 0 and primary_uses > 0 and backup_uses > 0
+        reason = "traffic was split across primary and backup with at least one circuit open event"
+    elif name == "cache_stale_candidate":
+        passed = metrics.cache_hit_rate > 0 and metrics.suspicious_cache_hits > 0
+        reason = "low-threshold cache scenario produced suspicious cross-query cache hits for later analysis"
+    elif name == "all_healthy":
+        passed = (
+            metrics.availability >= 0.95
+            and metrics.circuit_open_count == 0
+            and metrics.static_fallbacks == 0
+            and metrics.provider_counts.get("primary", 0) > 0
+        )
+        reason = "healthy providers stayed on primary path without opening the circuit"
+
+    return {
+        "description": scenario.description,
+        "pass": passed,
+        "reason": reason,
+        "observed_behavior": ", ".join(observed_bits),
+        "metrics": {
+            "total_requests": metrics.total_requests,
+            "availability": round(metrics.availability, 4),
+            "error_rate": round(metrics.error_rate, 4),
+            "latency_p50_ms": round(metrics.percentile(50), 2),
+            "latency_p95_ms": round(metrics.percentile(95), 2),
+            "latency_p99_ms": round(metrics.percentile(99), 2),
+            "fallback_success_rate": round(metrics.fallback_success_rate, 4),
+            "cache_hit_rate": round(metrics.cache_hit_rate, 4),
+            "circuit_open_count": metrics.circuit_open_count,
+            "recovery_time_ms": metrics.recovery_time_ms,
+            "estimated_cost": round(metrics.estimated_cost, 6),
+            "estimated_cost_saved": round(metrics.estimated_cost_saved, 6),
+            "suspicious_cache_hits": metrics.suspicious_cache_hits,
+            "route_counts": metrics.route_counts,
+            "provider_counts": metrics.provider_counts,
+        },
+    }
+
+
 def run_scenario(config: LabConfig, queries: list[str], scenario: ScenarioConfig) -> RunMetrics:
     """Run a single named chaos scenario."""
-    gateway = build_gateway(config, scenario.provider_overrides or None)
+    scenario_config = build_scenario_config(config, scenario)
+    gateway = build_gateway(scenario_config, scenario.provider_overrides or None)
     metrics = RunMetrics()
-    request_count = config.load_test.requests
-    for _ in range(request_count):
-        prompt = random.choice(queries)
-        result = gateway.complete(prompt)
-        metrics.total_requests += 1
-        metrics.estimated_cost += result.estimated_cost
-        if result.cache_hit:
-            metrics.cache_hits += 1
-            metrics.estimated_cost_saved += 0.001
-        if result.route.startswith("fallback"):
-            metrics.fallback_successes += 1
-            metrics.successful_requests += 1
-        elif result.route.startswith("static_fallback"):
-            metrics.static_fallbacks += 1
-            metrics.failed_requests += 1
-        else:
-            metrics.successful_requests += 1
-        if result.latency_ms:
-            metrics.latencies_ms.append(result.latency_ms)
+    query_pool = scenario.queries or queries
+    request_count = scenario.request_count or scenario_config.load_test.requests
+    seed = scenario.seed if scenario.seed is not None else scenario.name
+    rng = random.Random(seed)
+    previous_random_state = random.getstate()
+    random.seed(seed)
+    try:
+        for index in range(request_count):
+            prompt = query_pool[index % len(query_pool)] if scenario.queries else rng.choice(query_pool)
+            result = gateway.complete(prompt)
+            metrics.total_requests += 1
+            metrics.record_route(result.route, result.provider)
+            metrics.estimated_cost += result.estimated_cost
+            if result.cache_hit:
+                metrics.cache_hits += 1
+                metrics.estimated_cost_saved += 0.001
+                if detect_suspicious_cache_hit(prompt, result.text):
+                    metrics.suspicious_cache_hits += 1
+            if result.route.startswith("fallback"):
+                metrics.fallback_successes += 1
+                metrics.successful_requests += 1
+            elif result.route.startswith("static_fallback"):
+                metrics.static_fallbacks += 1
+                metrics.failed_requests += 1
+            else:
+                metrics.successful_requests += 1
+            if result.latency_ms:
+                metrics.latencies_ms.append(result.latency_ms)
+    finally:
+        random.setstate(previous_random_state)
 
     metrics.circuit_open_count = sum(
         1 for breaker in gateway.breakers.values() for t in breaker.transition_log if t["to"] == "open"
@@ -109,32 +198,17 @@ def run_simulation(config: LabConfig, queries: list[str]) -> RunMetrics:
     if not config.scenarios:
         default_scenario = ScenarioConfig(name="default", description="baseline run")
         metrics = run_scenario(config, queries, default_scenario)
-        metrics.scenarios = {"default": "pass" if metrics.successful_requests > 0 else "fail"}
+        summary = summarize_scenario(default_scenario.name, default_scenario, metrics)
+        metrics.scenarios = {"default": "pass" if summary["pass"] else "fail"}
+        metrics.scenario_details = {"default": summary}
         return metrics
 
     combined = RunMetrics()
     for scenario in config.scenarios:
         result = run_scenario(config, queries, scenario)
-
-        # TODO(student): Define pass/fail criteria per scenario.
-        # Example: primary_timeout_100 passes if fallback_success_rate > 0.9
-        passed = result.successful_requests > 0
-        combined.scenarios[scenario.name] = "pass" if passed else "fail"
-
-        combined.total_requests += result.total_requests
-        combined.successful_requests += result.successful_requests
-        combined.failed_requests += result.failed_requests
-        combined.fallback_successes += result.fallback_successes
-        combined.static_fallbacks += result.static_fallbacks
-        combined.cache_hits += result.cache_hits
-        combined.circuit_open_count += result.circuit_open_count
-        combined.estimated_cost += result.estimated_cost
-        combined.estimated_cost_saved += result.estimated_cost_saved
-        combined.latencies_ms.extend(result.latencies_ms)
-        if result.recovery_time_ms is not None:
-            if combined.recovery_time_ms is None:
-                combined.recovery_time_ms = result.recovery_time_ms
-            else:
-                combined.recovery_time_ms = (combined.recovery_time_ms + result.recovery_time_ms) / 2
+        summary = summarize_scenario(scenario.name, scenario, result)
+        result.scenarios[scenario.name] = "pass" if summary["pass"] else "fail"
+        result.scenario_details[scenario.name] = summary
+        combined.merge(result)
 
     return combined

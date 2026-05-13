@@ -1,19 +1,151 @@
 {
-  "total_requests": 300,
+  "total_requests": 130,
+  "successful_requests": 130,
+  "failed_requests": 0,
   "availability": 1.0,
   "error_rate": 0.0,
-  "latency_p50_ms": 0.01,
-  "latency_p95_ms": 10.32,
-  "latency_p99_ms": 487.68,
+  "latency_p50_ms": 250.39,
+  "latency_p95_ms": 526.52,
+  "latency_p99_ms": 549.48,
   "fallback_success_rate": 1.0,
-  "cache_hit_rate": 0.95,
-  "circuit_open_count": 1,
-  "recovery_time_ms": null,
-  "estimated_cost": 0.006994,
-  "estimated_cost_saved": 0.285,
+  "cache_hit_rate": 0.1462,
+  "cache_miss_count": 111,
+  "suspicious_cache_hits": 10,
+  "circuit_open_count": 8,
+  "recovery_time_ms": 2264.5586729049683,
+  "estimated_cost": 0.049554,
+  "estimated_cost_saved": 0.019,
+  "route_counts": {
+    "fallback:backup:after_primary_provider_error": 21,
+    "fallback:backup:after_primary_circuit_open": 44,
+    "primary:primary": 46,
+    "cache_hit:0.71": 10,
+    "cache_hit:1.00": 9
+  },
+  "provider_counts": {
+    "backup": 65,
+    "primary": 46
+  },
   "scenarios": {
     "primary_timeout_100": "pass",
     "primary_flaky_50": "pass",
+    "cache_stale_candidate": "pass",
     "all_healthy": "pass"
+  },
+  "scenario_details": {
+    "primary_timeout_100": {
+      "description": "Primary provider fails 100%; circuit should open and backup should carry traffic",
+      "pass": true,
+      "reason": "primary opened circuit and backup served almost all fallback traffic",
+      "observed_behavior": "availability=100.00%, fallback_success_rate=100.00%, cache_hit_rate=0.00%, circuit_open_count=6",
+      "metrics": {
+        "total_requests": 40,
+        "availability": 1.0,
+        "error_rate": 0.0,
+        "latency_p50_ms": 288.45,
+        "latency_p95_ms": 535.79,
+        "latency_p99_ms": 543.68,
+        "fallback_success_rate": 1.0,
+        "cache_hit_rate": 0.0,
+        "circuit_open_count": 6,
+        "recovery_time_ms": null,
+        "estimated_cost": 0.013074,
+        "estimated_cost_saved": 0.0,
+        "suspicious_cache_hits": 0,
+        "route_counts": {
+          "fallback:backup:after_primary_provider_error": 8,
+          "fallback:backup:after_primary_circuit_open": 32
+        },
+        "provider_counts": {
+          "backup": 40
+        }
+      }
+    },
+    "primary_flaky_50": {
+      "description": "Primary provider fails 50%; circuit should oscillate between open and closed",
+      "pass": true,
+      "reason": "traffic was split across primary and backup with at least one circuit open event",
+      "observed_behavior": "availability=100.00%, fallback_success_rate=100.00%, cache_hit_rate=0.00%, circuit_open_count=2, recovery_time_ms=2264.6",
+      "metrics": {
+        "total_requests": 40,
+        "availability": 1.0,
+        "error_rate": 0.0,
+        "latency_p50_ms": 289.78,
+        "latency_p95_ms": 531.43,
+        "latency_p99_ms": 552.59,
+        "fallback_success_rate": 1.0,
+        "cache_hit_rate": 0.0,
+        "circuit_open_count": 2,
+        "recovery_time_ms": 2264.5586729049683,
+        "estimated_cost": 0.01796,
+        "estimated_cost_saved": 0.0,
+        "suspicious_cache_hits": 0,
+        "route_counts": {
+          "fallback:backup:after_primary_provider_error": 13,
+          "fallback:backup:after_primary_circuit_open": 12,
+          "primary:primary": 15
+        },
+        "provider_counts": {
+          "backup": 25,
+          "primary": 15
+        }
+      }
+    },
+    "cache_stale_candidate": {
+      "description": "Low similarity threshold should surface suspicious cache hits across year-specific prompts",
+      "pass": true,
+      "reason": "low-threshold cache scenario produced suspicious cross-query cache hits for later analysis",
+      "observed_behavior": "availability=100.00%, fallback_success_rate=0.00%, cache_hit_rate=95.00%, circuit_open_count=0, suspicious_cache_hits=10",
+      "metrics": {
+        "total_requests": 20,
+        "availability": 1.0,
+        "error_rate": 0.0,
+        "latency_p50_ms": 0.0,
+        "latency_p95_ms": 11.44,
+        "latency_p99_ms": 185.07,
+        "fallback_success_rate": 0.0,
+        "cache_hit_rate": 0.95,
+        "circuit_open_count": 0,
+        "recovery_time_ms": null,
+        "estimated_cost": 0.00056,
+        "estimated_cost_saved": 0.019,
+        "suspicious_cache_hits": 10,
+        "route_counts": {
+          "primary:primary": 1,
+          "cache_hit:0.71": 10,
+          "cache_hit:1.00": 9
+        },
+        "provider_counts": {
+          "primary": 1
+        }
+      }
+    },
+    "all_healthy": {
+      "description": "Baseline healthy run; requests should stay on primary and avoid circuit opens",
+      "pass": true,
+      "reason": "healthy providers stayed on primary path without opening the circuit",
+      "observed_behavior": "availability=100.00%, fallback_success_rate=0.00%, cache_hit_rate=0.00%, circuit_open_count=0",
+      "metrics": {
+        "total_requests": 30,
+        "availability": 1.0,
+        "error_rate": 0.0,
+        "latency_p50_ms": 223.66,
+        "latency_p95_ms": 240.5,
+        "latency_p99_ms": 240.58,
+        "fallback_success_rate": 0.0,
+        "cache_hit_rate": 0.0,
+        "circuit_open_count": 0,
+        "recovery_time_ms": null,
+        "estimated_cost": 0.01796,
+        "estimated_cost_saved": 0.0,
+        "suspicious_cache_hits": 0,
+        "route_counts": {
+          "primary:primary": 30
+        },
+        "provider_counts": {
+          "primary": 30
+        }
+      }
+    }
   }
 }
